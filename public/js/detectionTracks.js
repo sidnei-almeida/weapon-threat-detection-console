@@ -19,8 +19,19 @@ window.DetectionTracks = (() => {
   const FADE_IN_MS = 120;
   /* Keep drawing a track this long after its last sighting so a single missed
      frame does not blink the box out. */
-  const HOLD_MS = 320;
+  const MIN_HOLD_MS = 320;
   const FADE_OUT_MS = 220;
+  /* Hold is scaled to the measured gap between results: on slow backends
+     (single-threaded WASM, ~2-3 results/s) a fixed 320 ms hold let every box
+     die and re-fade-in between two results. */
+  const HOLD_INTERVALS = 2.5;
+  const MAX_HOLD_MS = 2000;
+  /* Fallback match when IoU fails because the object moved more than its own
+     size between two slow results: same class, centers within this many
+     box diagonals. */
+  const MAX_CENTER_DISTANCE = 1.0;
+
+  let holdMs = MIN_HOLD_MS;
 
   let tracks = [];
   let trackSeq = 0;
@@ -49,6 +60,19 @@ window.DetectionTracks = (() => {
     return union > 0 ? intersection / union : 0;
   }
 
+  /* Center distance in units of the larger box's diagonal. */
+  function relativeCenterDistance(a, b) {
+    const dx = (a.x + a.width / 2) - (b.x + b.width / 2);
+    const dy = (a.y + a.height / 2) - (b.y + b.height / 2);
+    const diagonal = Math.max(Math.hypot(a.width, a.height), Math.hypot(b.width, b.height));
+    return diagonal > 0 ? Math.hypot(dx, dy) / diagonal : Infinity;
+  }
+
+  function setResultInterval(intervalMs) {
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) return;
+    holdMs = Math.min(MAX_HOLD_MS, Math.max(MIN_HOLD_MS, intervalMs * HOLD_INTERVALS));
+  }
+
   function createTrack(detection, rect, now) {
     trackSeq += 1;
     return {
@@ -74,6 +98,8 @@ window.DetectionTracks = (() => {
 
       let best = null;
       let bestScore = MATCH_IOU;
+      let nearest = null;
+      let nearestDistance = MAX_CENTER_DISTANCE;
 
       tracks.forEach((track) => {
         if (claimed.has(track.id)) return;
@@ -83,7 +109,14 @@ window.DetectionTracks = (() => {
           bestScore = score;
           best = track;
         }
+        const distance = relativeCenterDistance(track.target, rect);
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearest = track;
+        }
       });
+
+      best = best || nearest;
 
       if (best) {
         claimed.add(best.id);
@@ -114,10 +147,10 @@ window.DetectionTracks = (() => {
     tracks = tracks.filter((track) => {
       const age = now - track.lastSeen;
 
-      if (age <= HOLD_MS) {
+      if (age <= holdMs) {
         track.alpha = Math.min(1, (now - track.firstSeen) / FADE_IN_MS);
       } else {
-        track.alpha = Math.max(0, 1 - (age - HOLD_MS) / FADE_OUT_MS);
+        track.alpha = Math.max(0, 1 - (age - holdMs) / FADE_OUT_MS);
       }
 
       if (track.alpha <= 0) return false;
@@ -159,6 +192,7 @@ window.DetectionTracks = (() => {
 
   return {
     update,
+    setResultInterval,
     step,
     getTracks,
     isEmpty,

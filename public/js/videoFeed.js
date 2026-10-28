@@ -869,6 +869,7 @@ window.VideoFeed = (() => {
     /* Backpressure: never queue frames faster than the pipeline drains them,
        otherwise latency grows without bound and the overlay lags the video. */
     safeCaptureIntervalMs = Math.max(frameIntervalMs, Math.round(inferenceSmoothMs));
+    window.DetectionTracks.setResultInterval(safeCaptureIntervalMs);
     inferenceFps = inferenceSmoothMs > 0
       ? Math.min(99, Math.round(1000 / Math.max(inferenceSmoothMs, safeCaptureIntervalMs)))
       : 0;
@@ -978,7 +979,8 @@ window.VideoFeed = (() => {
     if (!inferenceBadge) inferenceBadge = document.querySelector('.ai-inference-badge');
     if (!inferenceBadge || !isVideoFeedActive) return;
 
-    const label = `● AI Inference ~${inferenceFps} fps`;
+    const backend = window.YoloClient?.isActive() ? window.YoloClient.getBackend() : '';
+    const label = `● AI Inference ~${inferenceFps} fps${backend ? ` · ${backend}` : ''}`;
     if (inferenceBadge.textContent !== label) inferenceBadge.textContent = label;
   }
 
