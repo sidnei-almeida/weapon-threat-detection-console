@@ -22,6 +22,8 @@
   const MAX_HOLD_S = 0.4;
   const FADE_S = 0.1;
   const SMOOTH_S = 0.12;
+  /* Frame widths (or heights) per second below which an object is still. */
+  const MOVING_SPEED = 0.06;
   const RECT_KEYS = ['x', 'y', 'width', 'height'];
 
   function normalizeRect(boundingBox, imageWidth, imageHeight) {
@@ -56,6 +58,12 @@
     if (iou > MATCH_IOU) return 1 + iou;
     const distance = centerDistance(a, b);
     return distance < MAX_CENTER_DISTANCE ? 1 - distance : 0;
+  }
+
+  function regionName(x, y) {
+    const vertical = ['upper', 'middle', 'lower'][Math.min(2, Math.max(0, Math.floor(y * 3)))];
+    const horizontal = ['left', 'center', 'right'][Math.min(2, Math.max(0, Math.floor(x * 3)))];
+    return vertical === 'middle' && horizontal === 'center' ? 'center' : `${vertical} ${horizontal}`;
   }
 
   function create({ duration, stepS }) {
@@ -209,6 +217,84 @@
       return visible;
     }
 
+    /* Tracks as known at time `t`: nothing the operator has not seen yet. */
+    function tracksUntil(t) {
+      if (tracksDirty) linkTracks();
+      return tracks
+        .filter((track) => track.points[0].t <= t + 1e-4)
+        .map((track) => {
+          const points = track.points.filter((point) => point.t <= t + 1e-4);
+          return {
+            objectClass: track.objectClass,
+            points,
+            startT: Math.max(0, points[0].t),
+            endT: Math.min(t, Math.max(track.endT - FADE_S, points[points.length - 1].t)),
+          };
+        });
+    }
+
+    /* Plain facts about one detection and its track up to that moment. */
+    function describe(detection) {
+      if (tracksDirty) linkTracks();
+      const track = tracks.find((item) => item.points.some((point) => point.detection === detection));
+      if (!track) return null;
+
+      const points = track.points.slice(0, track.points.findIndex((p) => p.detection === detection) + 1);
+      const last = points[points.length - 1];
+      const confidences = points.map((point) => point.confidence);
+      const earlier = points.find((point) => point.t >= last.t - 0.6);
+      const centerX = last.rect.x + last.rect.width / 2;
+      const centerY = last.rect.y + last.rect.height / 2;
+      const seconds = last.t - earlier.t;
+      const speedX = seconds > 0 ? (centerX - earlier.rect.x - earlier.rect.width / 2) / seconds : 0;
+      const speedY = seconds > 0 ? (centerY - earlier.rect.y - earlier.rect.height / 2) / seconds : 0;
+      const directions = [];
+      if (Math.abs(speedY) > MOVING_SPEED) directions.push(speedY > 0 ? 'down' : 'up');
+      if (Math.abs(speedX) > MOVING_SPEED) directions.push(speedX > 0 ? 'right' : 'left');
+
+      return {
+        visibleS: last.t - points[0].t,
+        sightings: points.length,
+        average: confidences.reduce((sum, value) => sum + value, 0) / confidences.length,
+        lowest: Math.min(...confidences),
+        highest: Math.max(...confidences),
+        region: regionName(centerX, centerY),
+        areaShare: last.rect.width * last.rect.height,
+        motion: points.length < 2 ? null : (directions.join(' and ') || 'still'),
+      };
+    }
+
+    /* Seconds an object spent over each cell of a grid laid on the frame. */
+    function heat(columns, rows, untilT) {
+      const cells = new Float32Array(columns * rows);
+
+      keyframes.forEach((keyframe, k) => {
+        if (keyframe.t > untilT) return;
+        const next = k < keyframes.length - 1 ? keyframes[k + 1].t : keyframe.t + stepS;
+        const seconds = Math.min(MAX_HOLD_S * 2, Math.max(0, Math.min(next, untilT + stepS) - keyframe.t));
+
+        keyframe.rects.forEach((rect) => {
+          const x1 = Math.max(0, Math.floor(rect.x * columns));
+          const x2 = Math.min(columns - 1, Math.floor((rect.x + rect.width) * columns - 1e-6));
+          const y1 = Math.max(0, Math.floor(rect.y * rows));
+          const y2 = Math.min(rows - 1, Math.floor((rect.y + rect.height) * rows - 1e-6));
+          for (let y = y1; y <= y2; y += 1) {
+            for (let x = x1; x <= x2; x += 1) cells[y * columns + x] += seconds;
+          }
+        });
+      });
+
+      return cells;
+    }
+
+    /* True when playback at `t` has enough analyzed frames waiting for it. */
+    function isCovered(t, framesAhead) {
+      if (filled === slotCount && keyframes.length === slotCount) return true;
+      const last = keyframes[keyframes.length - 1];
+      if (!last) return false;
+      return last.t >= (slotCount - 2) * stepS || keyframes.length - 1 - indexAt(t) >= framesAhead;
+    }
+
     /*
      * Which frame to analyze next. Coarse first: spread results `stride` slots
      * apart so the analysis stays ahead of playback, then keep halving the gaps
@@ -265,6 +351,11 @@
       sample,
       claimNext,
       release,
+      tracksUntil,
+      describe,
+      heat,
+      isCovered,
+      duration,
       keyframeIndexAt: indexAt,
       keyframe: (index) => keyframes[index],
       get size() { return keyframes.length; },
@@ -273,7 +364,7 @@
     };
   }
 
-  const api = { create };
+  const api = { create, regionName };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else scope.DetectionTimeline = api;
 }(typeof self !== 'undefined' ? self : this));

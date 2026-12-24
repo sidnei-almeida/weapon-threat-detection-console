@@ -7,6 +7,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/favicon.svg">
   <link rel="stylesheet" href="css/dashboard.css">
+  <link rel="stylesheet" href="css/insights.css">
   <link rel="stylesheet" href="css/mobile.css">
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <!-- onnxruntime-web is loaded inside the inference worker, not here. It is only
@@ -325,24 +326,10 @@
 
       <div class="sidebar-section zone-activity-block">
         <label class="section-label section-label-accent">ZONE ACTIVITY</label>
-        <div class="zone-heatmap-grid" id="zoneHeatmapGrid" aria-hidden="true">
-          <span class="zone-cell" data-level="none"></span>
-          <span class="zone-cell" data-level="low"></span>
-          <span class="zone-cell" data-level="none"></span>
-          <span class="zone-cell" data-level="high"></span>
-          <span class="zone-cell" data-level="alert"></span>
-          <span class="zone-cell" data-level="low"></span>
-          <span class="zone-cell" data-level="none"></span>
-          <span class="zone-cell" data-level="none"></span>
-          <span class="zone-cell" data-level="low"></span>
-          <span class="zone-cell" data-level="none"></span>
-          <span class="zone-cell" data-level="high"></span>
-          <span class="zone-cell" data-level="none"></span>
-        </div>
+        <div class="zone-heatmap-grid" id="zoneHeatmapGrid" aria-hidden="true"></div>
         <div class="zone-heatmap-legend">
-          <span class="zone-legend-item"><span class="zone-legend-dot zone-legend-dot--none"></span>No Activity</span>
-          <span class="zone-legend-item"><span class="zone-legend-dot zone-legend-dot--low"></span>Low</span>
-          <span class="zone-legend-item"><span class="zone-legend-dot zone-legend-dot--high"></span>High</span>
+          <span class="zone-heat-peak" id="zoneHeatPeak">No activity yet</span>
+          <span class="zone-heat-scale" aria-hidden="true">Less<i></i>More</span>
         </div>
       </div>
 
@@ -513,6 +500,19 @@
         <span class="event-id threat-event-id" id="eventId" data-event-id>ID: <span class="event-empty">— —</span></span>
       </div>
 
+      <figure class="evidence" id="evidenceFrame" data-state="idle">
+        <canvas class="evidence-canvas" id="evidenceCanvas" aria-label="Close-up of the detected object"></canvas>
+        <div class="evidence-empty">
+          <svg class="icon-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>No object in view yet</span>
+        </div>
+        <span class="evidence-tag" id="evidenceTag"></span>
+        <figcaption class="evidence-caption">
+          <span class="evidence-state" id="evidenceState"></span>
+          <span id="evidencePlace"></span>
+        </figcaption>
+      </figure>
+
       <div class="event-details">
         <div class="event-row threat-field-row">
           <div class="event-row-left">
@@ -572,12 +572,10 @@
             <line x1="12" y1="9" x2="12" y2="13"/>
             <line x1="12" y1="17" x2="12.01" y2="17"/>
           </svg>
-          <span class="escalate-btn__label">ESCALATE NOW</span>
-          <span class="escalate-btn__sublabel">IMMEDIATE RESPONSE</span>
-        </div>
-
-        <div class="escalate-btn__ticker">
-          <span>SYS://ALERT_ESCALATION_PROTOCOL</span>
+          <span class="escalate-btn__text">
+            <span class="escalate-btn__label">ESCALATE NOW</span>
+            <span class="escalate-btn__sublabel">IMMEDIATE RESPONSE</span>
+          </span>
         </div>
       </button>
 
@@ -591,6 +589,23 @@
           False Alarm
         </button>
       </div>
+
+      <section class="insight-section" aria-label="Risk score">
+        <header class="insight-header">
+          <span class="insight-title">Why this score</span>
+          <span class="insight-note score-total" id="scoreTotal" data-level="none">No risk in view</span>
+        </header>
+        <div class="score-bar" id="scoreBar" aria-hidden="true"></div>
+        <ul class="score-list" id="scoreList"><li><span>Nothing adds to the score now</span><span></span></li></ul>
+      </section>
+
+      <section class="insight-section" aria-label="Sightings">
+        <header class="insight-header">
+          <span class="insight-title">Sightings</span>
+          <span class="insight-note" id="sightingsTime"></span>
+        </header>
+        <div class="sighting-lanes" id="sightingLanes"></div>
+      </section>
 
       <section class="ai-summary-section">
         <div class="ai-summary-header-row">
@@ -657,6 +672,8 @@
   <script src="js/yoloClient.js"></script>
   <script src="js/detectionTimeline.js"></script>
   <script src="js/clipScout.js"></script>
+  <script src="js/sceneInsights.js"></script>
+  <script src="js/themedScroll.js"></script>
   <script src="js/videoFeed.js"></script>
   <script src="js/tnModal.js"></script>
   <script src="js/tnToast.js"></script>

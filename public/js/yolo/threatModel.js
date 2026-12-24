@@ -118,6 +118,8 @@
    */
   function scoreClasses(classes) {
     const factors = [];
+    /* Points each factor adds, for showing where the score comes from. */
+    const breakdown = [];
     let topKey = null;
     let base = 0;
 
@@ -130,7 +132,7 @@
     });
 
     if (!topKey) {
-      return { score: 0, level: 'NONE', topClass: null, factors };
+      return { score: 0, level: 'NONE', topClass: null, factors, breakdown };
     }
 
     const top = classes[topKey];
@@ -151,6 +153,7 @@
       if (armedAndMasked >= 1) {
         bonus += armedAndMasked;
         factors.push('Weapon alongside masked person');
+        breakdown.push({ label: 'With masked person', points: Math.round(armedAndMasked) });
       }
     }
 
@@ -158,6 +161,7 @@
     if (weaponCount >= 2 || weaponKeys.length >= 2) {
       bonus += MULTIPLE_WEAPONS_BONUS;
       factors.push('Multiple weapons in scene');
+      breakdown.push({ label: 'Multiple weapons', points: MULTIPLE_WEAPONS_BONUS });
     }
 
     const longestWeaponKey = weaponKeys.reduce(
@@ -174,10 +178,16 @@
       ) * classes[longestWeaponKey].rawCertainty;
       bonus += sustained;
       factors.push(`Weapon in view for ${(longestWeaponMs / 1000).toFixed(1)}s`);
+      breakdown.push({ label: `In view ${(longestWeaponMs / 1000).toFixed(1)} s`, points: Math.round(sustained) });
     }
 
     const score = Math.round(Math.min(100, base + bonus));
-    return { score, level: levelForScore(score), topClass: topKey, factors };
+    const added = breakdown.reduce((sum, item) => sum + item.points, 0);
+    breakdown.unshift({
+      label: `${topProfile.label} ${top.confirmed ? 'confirmed' : 'detected'}`,
+      points: Math.max(0, score - added),
+    });
+    return { score, level: levelForScore(score), topClass: topKey, factors, breakdown };
   }
 
   /* Stateless assessment of one frame or still image. */

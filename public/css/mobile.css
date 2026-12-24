@@ -599,7 +599,7 @@
   .mob-panel[data-panel="ai"] .threat-event-id {
     font-family: 'IBM Plex Mono', monospace !important;
     font-size: 9px !important;
-    color: #374151 !important;
+    color: #7C8594 !important;
     white-space: nowrap !important;
     flex-shrink: 0 !important;
   }
@@ -644,14 +644,14 @@
     width: 14px !important;
     height: 14px !important;
     flex-shrink: 0 !important;
-    color: #374151 !important;
+    color: #7C8594 !important;
   }
 
   .mob-panel[data-panel="ai"] .event-key {
     font-family: 'IBM Plex Mono', monospace !important;
     font-size: 10px !important;
     letter-spacing: 0.08em !important;
-    color: #4B5563 !important;
+    color: #7C8594 !important;
     text-transform: uppercase !important;
     flex: 1 !important;
     min-width: 0 !important;
@@ -793,14 +793,14 @@
     height: 13px !important;
     flex-shrink: 0 !important;
     max-width: 13px !important;
-    color: #4B5563 !important;
+    color: #7C8594 !important;
   }
 
   .mob-panel[data-panel="ai"] .ai-summary-title {
     font-family: 'IBM Plex Mono', monospace !important;
     font-size: 9px !important;
     letter-spacing: 0.14em !important;
-    color: #4B5563 !important;
+    color: #7C8594 !important;
     flex: 1 !important;
     min-width: 0 !important;
     white-space: nowrap !important;
@@ -816,14 +816,14 @@
   .mob-panel[data-panel="ai"] .ai-summary-generated-label {
     font-family: 'IBM Plex Mono', monospace !important;
     font-size: 8px !important;
-    color: #374151 !important;
+    color: #7C8594 !important;
     white-space: nowrap !important;
   }
 
   .mob-panel[data-panel="ai"] .ai-summary-generated-time {
     font-family: 'IBM Plex Mono', monospace !important;
     font-size: 8px !important;
-    color: #2D3748 !important;
+    color: #7C8594 !important;
     white-space: nowrap !important;
     flex-shrink: 0 !important;
   }
@@ -857,7 +857,7 @@
     font-family: 'IBM Plex Mono', monospace !important;
     font-size: 11px !important;
     font-style: italic !important;
-    color: #4B5563 !important;
+    color: #7C8594 !important;
   }
 
   .mob-panel[data-panel="ai"] .ai-summary-skeletons,
@@ -885,7 +885,7 @@
     font-family: 'IBM Plex Mono', monospace !important;
     font-size: 8px !important;
     letter-spacing: 0.12em !important;
-    color: #2D3748 !important;
+    color: #7C8594 !important;
     text-transform: uppercase !important;
     margin-bottom: 8px !important;
     display: block !important;
@@ -969,7 +969,7 @@
     border: none !important;
     border-top: 2px solid transparent !important;
     cursor: pointer !important;
-    color: #374151 !important;
+    color: #7C8594 !important;
     transition: color 0.15s, border-color 0.15s, background 0.15s !important;
   }
 
@@ -1060,6 +1060,12 @@
 
   .mob-panel[data-panel="threat"] .confidence-chart-shell {
     min-height: 120px !important;
+  }
+
+  /* Sections keep their height and the tab scrolls. */
+  .mob-panel[data-panel="threat"] > .sidebar-section {
+    flex: 0 0 auto !important;
+    margin-bottom: 14px !important;
   }
 
   .mob-panel[data-panel="threat"] .zone-heatmap-grid {

@@ -7,7 +7,7 @@
     "start": "node server/index.js",
     "dev": "nodemon server/index.js",
     "test": "node test/integration.test.js",
-    "test:unit": "node --test test/detectionTimeline.test.js",
+    "test:unit": "node --test test/detectionTimeline.test.js test/clipScout.test.js",
     "inspect:onnx": "node scripts/inspect-onnx-models.js",
     "test:image": "node scripts/test-image-inference.js",
     "test:threat": "node scripts/test-threat-batch.js",

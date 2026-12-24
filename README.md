@@ -64,6 +64,15 @@ flowchart LR
 - **Bounding boxes** — escala correta com `object-fit: contain`, resilientes a resize e zoom
 - **Badge de inferência** — taxa aproximada de análise em tempo real
 
+### Evidências ao lado do vídeo
+
+- **Close-up** — recorte ampliado que acompanha o objeto detectado
+- **Why this score** — quantos pontos cada fator soma na nota de risco
+- **Sightings** — em que momentos do clipe cada classe apareceu; clicar na faixa volta àquele ponto
+- **Zone Activity** — mapa de calor do quadro da câmera, por tempo de permanência do objeto
+
+Tudo sai da linha do tempo de detecções e do modelo de ameaça (`public/js/sceneInsights.js`).
+
 ### Detecção e ameaças
 
 - **YOLO local ONNX** — FP32 recomendado; INT8 disponível para experimentos
@@ -221,6 +230,8 @@ interface. Detalhes do pipeline:
   pelo tempo do quadro de origem e pareados por classe + IoU. Entre dois
   resultados a caixa é interpolada, e a suavização usa quadros dos dois lados,
   então não atrasa a caixa.
+- **Máquina sobrecarregada**: se a análise ficar para trás, o vídeo espera um
+  instante em vez de seguir sem caixas.
 - **Eventos em sincronia**: risco, painel e fila de incidentes acompanham o quadro
   exibido, não a análise que corre à frente.
 - **Câmera ao vivo de verdade**: não há futuro para analisar. O mesmo desenho vale
@@ -256,7 +267,7 @@ npm run test:image -- ./images/gun_01_valid.jpg
 npm run test:video -- public/videos/demo-test-dataset.mp4
 npm run test:threat
 npm test                      # integração
-npm run test:unit             # linha do tempo das caixas
+npm run test:unit             # linha do tempo e leitor adiantado
 ```
 
 Imagens de exemplo em `images/` · classes em `dataset/data.yaml`.
@@ -302,6 +313,7 @@ weapon-threat-detection-console/
 │   ├── js/                      # videoFeed, dashboard, boot, cctvOverlay
 │   │   ├── clipScout.js         # Analisa o clipe à frente da reprodução
 │   │   ├── detectionTimeline.js # Caixas por tempo do quadro
+│   │   ├── sceneInsights.js     # Close-up, nota de risco, aparições e mapa de calor
 │   │   ├── yoloClient.js        # Proxy para o worker (+ fallback main thread)
 │   │   └── yolo/postprocess.js  # NMS e formatação (compartilhado com o worker)
 │   ├── inference.worker.js      # ONNX fora da thread principal

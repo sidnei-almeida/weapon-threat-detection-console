@@ -12,6 +12,8 @@ window.ClipScout = (() => {
   /* Analyze a bit faster than playback so the lead grows instead of eroding. */
   const HEADROOM = 1.3;
   const MAX_FAILURES = 5;
+  /* Longest a single video frame stays on screen (20 fps). */
+  const MAX_FRAME_S = 0.05;
 
   function once(target, event, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -65,22 +67,30 @@ window.ClipScout = (() => {
       if (video.readyState < 2) await once(video, 'loadeddata', 20000);
     }
 
-    /* Returns the frame at `t` with the exact time the browser reports for it. */
+    /*
+     * Returns the frame at `t` with the time the browser reports for it. The
+     * picture is ready when the seek ends, but the report may come later, even
+     * during the next seek. Only a report that fits this seek counts; without
+     * one, the requested time is right to within one frame.
+     */
     async function grab(t) {
-      let frameT = null;
-      const callbackId = video.requestVideoFrameCallback?.((_, meta) => { frameT = meta.mediaTime; });
       /* Just past the slot, so rounding never lands on the previous frame. */
       const target = Math.min(t + 0.002, Math.max(0, video.duration - 0.01));
+      let frameT = target;
 
       if (Math.abs(video.currentTime - target) > 1e-4) {
+        let callbackId;
+        const listen = (_, { mediaTime }) => {
+          if (mediaTime <= target + 1e-3 && target - mediaTime < MAX_FRAME_S) frameT = mediaTime;
+          else callbackId = video.requestVideoFrameCallback(listen);
+        };
+        callbackId = video.requestVideoFrameCallback?.(listen);
+
         const seeked = once(video, 'seeked', SEEK_TIMEOUT_MS);
         video.currentTime = target;
         await seeked;
-        if (frameT === null && callbackId !== undefined) {
-          await new Promise((resolve) => setTimeout(resolve, 12));
-        }
+        if (callbackId !== undefined) video.cancelVideoFrameCallback(callbackId);
       }
-      if (callbackId !== undefined && frameT === null) video.cancelVideoFrameCallback(callbackId);
 
       const scale = Math.min(1, MAX_FRAME_WIDTH / video.videoWidth);
       const width = Math.round(video.videoWidth * scale);
@@ -91,7 +101,7 @@ window.ClipScout = (() => {
         resizeQuality: 'low',
       }).catch(() => createImageBitmap(video));
 
-      return { t: frameT ?? target, bitmap, width: bitmap.width, height: bitmap.height };
+      return { t: frameT, bitmap, width: bitmap.width, height: bitmap.height };
     }
 
     async function run() {

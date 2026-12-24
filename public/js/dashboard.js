@@ -301,19 +301,21 @@ window.Dashboard = (() => {
     });
     topDetection.threatFactors = assessment.factors;
 
-    updateThreatContext(topDetection);
-    updateEventPanel(topDetection);
-    updateAiSummary(topDetection);
-    updateTargetScoreStats(topDetection.threatScore);
-    prependDetectionHistory(topDetection);
     /* The live feed paints its own boxes, in step with the video frames. */
     if (!data.synced) {
       window.VideoFeed.drawBoundingBoxes(
         detections,
         data.imageWidth || 1280,
         data.imageHeight || 720,
+        assessment,
       );
     }
+
+    updateThreatContext(topDetection);
+    updateEventPanel(topDetection);
+    updateAiSummary(topDetection);
+    updateTargetScoreStats(topDetection.threatScore);
+    prependDetectionHistory(topDetection);
 
     window.ThreatCharts.addConfidencePoint(topDetection.confidence);
 
@@ -386,7 +388,8 @@ window.Dashboard = (() => {
     }
 
     setCtxValue('ctxObjectType', detection.objectClass);
-    setCtxValue('ctxMotion', detection.motionState);
+    const motion = detection.insight?.motion;
+    setCtxValue('ctxMotion', motion ? motion.charAt(0).toUpperCase() + motion.slice(1) : null);
     setCtxValue('ctxZone', detection.zone);
     setCtxValue('ctxVisibility', detection.visibility);
 
@@ -397,9 +400,9 @@ window.Dashboard = (() => {
     }[detection.riskLevel] || 'Low';
     setCtxValue('ctxViolence', violenceLabel);
 
-    const secondsInFrame = Math.max(0, (Date.now() - new Date(detection.timestamp).getTime()) / 1000);
+    const secondsInFrame = detection.insight?.visibleS ?? 0;
     setCtxValue('ctxTimeInFrame', `${secondsInFrame.toFixed(1)} sec`);
-    setCtxValue('ctxFirstDetected', new Date(detection.timestamp).toLocaleTimeString('en-US'));
+    setCtxValue('ctxFirstDetected', new Date(new Date(detection.timestamp).getTime() - secondsInFrame * 1000).toLocaleTimeString('en-US'));
 
     animateTargetScoreTo(detection.threatScore);
   }
@@ -445,7 +448,7 @@ window.Dashboard = (() => {
   function renderAiSummaryFooterHtml() {
     return `
       <div class="ai-summary-footer">
-        <span class="ai-summary-footer-model">Model: YOLOv8-weapons</span>
+        <span class="ai-summary-footer-model">Model: YOLO26s</span>
         <span class="ai-summary-footer-status">v1.3 • Online</span>
       </div>
     `;
@@ -487,34 +490,47 @@ window.Dashboard = (() => {
       <div class="ai-summary-skeletons">
         ${createSkeletonBlock('THREAT ASSESSMENT', ['100%', '65%'], 0)}
         ${createSkeletonBlock('OBJECT DETAILS', ['100%', '80%'], 0.3)}
-        ${createSkeletonBlock('RECOMMENDED ACTIONS', ['100%', '75%', '45%'], 0.6)}
-        ${createSkeletonBlock('CONFIDENCE ANALYSIS', ['100%', '55%'], 0.9)}
+        ${createSkeletonBlock('CONFIDENCE ANALYSIS', ['100%', '55%'], 0.6)}
       </div>
       ${renderAiSummaryFooterHtml()}
     `;
+  }
+
+  function describeObject({ objectClass, insight }) {
+    if (!insight) return `${objectClass} detected.`;
+    const share = insight.areaShare * 100;
+    const size = `${share < 1 ? 'under 1' : Math.round(share)}% of the image`;
+    const motion = {
+      still: ' Holding still.',
+      null: '',
+    }[insight.motion] ?? ` Moving ${insight.motion}.`;
+    return `${objectClass} in the ${insight.region} of the frame, covering ${size}.${motion}`;
+  }
+
+  function describeConfidence({ insight, confidencePercent }) {
+    if (!insight || insight.sightings < 2) return `Model confidence ${confidencePercent}.`;
+    const percent = (value) => Math.round(value * 100);
+    return `Average ${percent(insight.average)}% over ${insight.sightings} analyzed frames `
+      + `(${percent(insight.lowest)}–${percent(insight.highest)}%).`;
   }
 
   function renderAiSummaryPopulated(detection) {
     const bodyEl = document.getElementById('aiSummaryBody');
     if (!bodyEl) return;
 
-    const { recommendedAction } = getActionDetails(detection.riskLevel);
     const factors = detection.threatFactors?.length ? ` ${detection.threatFactors.join('. ')}.` : '';
     const threatAssessment =
-      `Potential ${detection.riskLevel.toLowerCase()} risk: ${detection.objectClass} detected in ${detection.zone}. ` +
-      `Threat score ${detection.threatScore}/100.${factors}`;
+      `Potential ${detection.riskLevel.toLowerCase()} risk in ${detection.zone}.${factors}`;
     const objectDetails =
-      `${detection.objectClass} identified with ${detection.confidencePercent} confidence. ` +
-      `Zone: ${detection.zone}. Detection logged at ${formatDetectionTime(detection.timestamp)}.`;
+      describeObject(detection);
     const confidenceAnalysis =
-      `Model confidence ${detection.confidencePercent} (${detection.riskLevel} risk tier). ` +
+      `${describeConfidence(detection)} ` +
       `${detection.confidence >= 0.85 ? 'High certainty — prioritize immediate review.' : 'Moderate certainty — verify visually before escalation.'}`;
 
     bodyEl.innerHTML = `
       <div class="ai-summary-cards">
         ${createSummaryCard('THREAT ASSESSMENT', threatAssessment)}
         ${createSummaryCard('OBJECT DETAILS', objectDetails)}
-        ${createSummaryCard('RECOMMENDED ACTIONS', recommendedAction)}
         ${createSummaryCard('CONFIDENCE ANALYSIS', confidenceAnalysis)}
       </div>
       ${renderAiSummaryFooterHtml()}

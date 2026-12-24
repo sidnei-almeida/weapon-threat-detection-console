@@ -32,6 +32,10 @@ window.VideoFeed = (() => {
   let frameCallbackId = null;
   let frameRafId = null;
   let shownT = 0;
+  let seenT = 0;
+  /* Playback is waiting for the analysis, not paused by the operator. */
+  let isStalled = false;
+  const RESUME_KEYFRAMES = 2;
   let deliveredIndex = -1;
   let sceneRisk = null;
 
@@ -97,13 +101,9 @@ window.VideoFeed = (() => {
       return;
     }
 
-    if (liveVideo.paused) {
-      liveVideo.play();
-      isPaused = false;
-    } else {
-      liveVideo.pause();
-      isPaused = true;
-    }
+    isPaused = !isPaused;
+    if (isPaused) liveVideo.pause();
+    else if (!isStalled) liveVideo.play();
 
     updatePlayPauseIcon();
   }
@@ -669,6 +669,8 @@ window.VideoFeed = (() => {
     timeline = timelines.get(camera.videoUrl) || null;
     deliveredIndex = -1;
     sceneRisk = null;
+    seenT = 0;
+    isStalled = false;
     updateInferenceBadge({ buffering: true });
 
     if (timeline?.complete) {
@@ -696,11 +698,18 @@ window.VideoFeed = (() => {
           timelines.set(camera.videoUrl, current);
           updateInferenceBadge({ cycleMs, done });
           if (current.size >= LEAD_KEYFRAMES) ready();
+          if (isStalled) resumeIfCovered();
           /* A paused frame gets its boxes as soon as they are known. */
-          if (liveVideo.paused) paintFrame();
+          if (liveVideo.paused) refreshFrame();
         },
       });
-      scout.finished.then(ready);
+      scout.finished.then(() => {
+        ready();
+        if (session === feedSession) {
+          scout = null;
+          resumeIfCovered();
+        }
+      });
     });
   }
 
@@ -766,12 +775,36 @@ window.VideoFeed = (() => {
     shownT = 0;
   }
 
+  /*
+   * On an overloaded machine the analysis can fall behind. The clip plays only
+   * once, so it waits a moment instead of running on without boxes.
+   */
+  function stallIfUncovered() {
+    if (!scout || isPaused || isStalled || !timeline || timeline.isCovered(shownT, 1)) return;
+    isStalled = true;
+    liveVideo.pause();
+    updateInferenceBadge({ buffering: true });
+  }
+
+  function resumeIfCovered() {
+    if (!isStalled || (scout && !timeline?.isCovered(shownT, RESUME_KEYFRAMES))) return;
+    isStalled = false;
+    if (!isPaused) liveVideo.play().catch(() => {});
+  }
+
   function showFrame(t) {
     const rewound = t < shownT;
     shownT = t;
+    seenT = Math.max(seenT, t);
+    stallIfUncovered();
     paintFrame();
     if (rewound) deliveredIndex = -1;
     deliverScene();
+  }
+
+  function refreshFrame() {
+    paintFrame();
+    updateInsights();
   }
 
   function paintFrame() {
@@ -805,12 +838,32 @@ window.VideoFeed = (() => {
         ...detection,
         id: `EVT-${Math.floor(1000 + Math.random() * 9000)}`,
         timestamp,
+        insight: timeline.describe(detection),
       })),
       imageWidth,
       imageHeight,
       synced: true,
     });
     sceneRisk = assessment?.level ?? null;
+    window.SceneInsights?.renderScore(assessment);
+    updateInsights();
+  }
+
+  function updateInsights() {
+    if (!timeline) return;
+    window.SceneInsights?.update({
+      timeline,
+      t: shownT,
+      seenT,
+      source: getActiveMediaElement(),
+      colorOf: getDetectionColor,
+      isClip: isVideoFeedActive,
+    });
+  }
+
+  function seekTo(t) {
+    if (!isVideoFeedActive || !liveVideo.duration) return;
+    liveVideo.currentTime = Math.min(seenT, Math.max(0, t));
   }
 
   function updateInferenceBadge({ cycleMs = 0, buffering = false, done = false } = {}) {
@@ -882,12 +935,15 @@ window.VideoFeed = (() => {
   }
 
   /* An uploaded still is a clip with a single frame. */
-  function drawBoundingBoxes(detections, imageWidth, imageHeight) {
+  function drawBoundingBoxes(detections, imageWidth, imageHeight, assessment) {
     timeline = window.DetectionTimeline.create({ duration: 1, stepS: 1 });
     timeline.add(0, { detections, imageWidth, imageHeight });
     shownT = 0;
+    seenT = 0;
     sceneRisk = null;
-    paintFrame();
+    detections.forEach((detection) => { detection.insight = timeline.describe(detection); });
+    window.SceneInsights?.renderScore(assessment);
+    refreshFrame();
   }
 
   function clearOverlayCanvas() {
@@ -1081,6 +1137,7 @@ window.VideoFeed = (() => {
   function clearDetections() {
     timeline = null;
     sceneRisk = null;
+    window.SceneInsights?.reset();
     clearOverlayCanvas();
     hideHighRiskHud();
   }
@@ -1095,6 +1152,7 @@ window.VideoFeed = (() => {
     startCamera,
     stopCamera,
     isSynced: () => isVideoFeedActive,
+    seekTo,
     handleFileUpload,
     drawBoundingBoxes,
     takeScreenshot,

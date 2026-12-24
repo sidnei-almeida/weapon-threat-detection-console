@@ -97,3 +97,50 @@ test('a failed frame can be analyzed again', () => {
   timeline.release(claim.slot);
   assert.equal(timeline.claimNext(0, 1).slot, claim.slot);
 });
+
+test('facts never include what has not been shown yet', () => {
+  const timeline = clip();
+  for (let i = 0; i <= 24; i += 1) timeline.add(i / 12, frame(gunAt(20 + i)));
+  const [track] = timeline.tracksUntil(1);
+  assert.equal(track.points.length, 13);
+  near(track.endT, 1);
+  assert.equal(timeline.tracksUntil(-1).length, 0);
+});
+
+test('an object is described by position, size, movement and confidence', () => {
+  const timeline = clip();
+  const shown = [];
+  for (let i = 0; i <= 12; i += 1) {
+    shown.push(gunAt(20 + i * 2, i % 2 ? 0.6 : 0.8));
+    timeline.add(i / 12, frame(shown[i]));
+  }
+  const facts = timeline.describe(shown[12]);
+  assert.equal(facts.region, 'center');
+  assert.equal(facts.motion, 'right');
+  assert.equal(facts.sightings, 13);
+  near(facts.areaShare, 0.01);
+  near(facts.visibleS, 1);
+  near(facts.lowest, 0.6);
+  near(facts.highest, 0.8);
+});
+
+test('the heat map adds up time where the object was', () => {
+  const timeline = clip();
+  for (let i = 0; i < 12; i += 1) timeline.add(i / 12, frame(gunAt(25)));
+  timeline.add(1, frame());
+  const cells = timeline.heat(2, 1, 5);
+  near(cells[0], 1, 0.01);
+  assert.equal(cells[1], 0);
+});
+
+test('playback is covered only with analyzed frames ahead of it', () => {
+  const timeline = clip();
+  assert.equal(timeline.isCovered(0, 1), false);
+  timeline.add(0, frame());
+  timeline.add(0.5, frame());
+  assert.equal(timeline.isCovered(0.2, 1), true);
+  assert.equal(timeline.isCovered(0.2, 2), false);
+  assert.equal(timeline.isCovered(0.6, 1), false);
+  timeline.add(9.95, frame());
+  assert.equal(timeline.isCovered(9.96, 1), true);
+});
