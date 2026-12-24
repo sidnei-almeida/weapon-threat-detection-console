@@ -212,21 +212,24 @@
     /*
      * Which frame to analyze next. Coarse first: spread results `stride` slots
      * apart so the analysis stays ahead of playback, then keep halving the gaps
-     * until every slot is filled. Always the nearest useful slot ahead of
-     * `fromT`, wrapping to the start because clips loop.
+     * until every slot is filled. Everything ahead of `fromT` comes before what
+     * was already shown, which only matters if the clip is played again.
      */
     function claimNext(fromT, stride) {
-      const from = Math.min(slotCount - 1, Math.max(0, Math.ceil(fromT / stepS - 1e-6)));
+      const from = Math.min(slotCount, Math.max(0, Math.ceil(fromT / stepS - 1e-6)));
+      const slot = pickSlot(from, slotCount, stride) ?? pickSlot(0, from, stride);
+      if (slot === null) return null;
+      slots[slot] = 1;
+      filled += 1;
+      return { slot, t: slot * stepS };
+    }
 
-      for (let gap = Math.max(1, Math.min(stride, slotCount)); ; gap = Math.floor(gap / 2)) {
-        const slot = findGap(from, slotCount, gap) ?? findGap(0, from, gap);
-        if (slot !== null) {
-          slots[slot] = 1;
-          filled += 1;
-          return { slot, t: slot * stepS };
-        }
-        if (gap <= 1) return null;
+    function pickSlot(start, end, stride) {
+      for (let gap = Math.max(1, Math.min(stride, slotCount)); gap >= 1; gap = Math.floor(gap / 2)) {
+        const slot = findGap(start, end, gap);
+        if (slot !== null) return slot;
       }
+      return null;
     }
 
     /* First empty slot in [start, end) at least `gap` after the last filled one. */

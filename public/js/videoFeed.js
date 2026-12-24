@@ -111,7 +111,7 @@ window.VideoFeed = (() => {
   function stepFrame() {
     if (isVideoFeedActive && liveVideo.videoWidth) {
       /* The frame callback repaints and reports the scene once it is shown. */
-      liveVideo.currentTime = (liveVideo.currentTime + 0.5) % (liveVideo.duration || Infinity);
+      liveVideo.currentTime = Math.min(liveVideo.currentTime + 0.5, liveVideo.duration || Infinity);
       return;
     }
 
@@ -407,6 +407,10 @@ window.VideoFeed = (() => {
     startCameraBtn.onclick = startCamera;
     recordBtn.onclick = toggleRecording;
     playPauseBtn.onclick = togglePlayPause;
+    liveVideo.onended = () => {
+      isPaused = true;
+      updatePlayPauseIcon();
+    };
     frameStepBtn.onclick = stepFrame;
     screenshotBtn.onclick = takeScreenshot;
     frameFileInput.onchange = handleFileUpload;
@@ -573,7 +577,8 @@ window.VideoFeed = (() => {
       liveVideo.srcObject = null;
       liveVideo.autoplay = false;
       liveVideo.src = camera.videoUrl;
-      liveVideo.loop = true;
+      /* Plays once and rests on the last frame; Play starts it over. */
+      liveVideo.loop = false;
       liveVideo.muted = true;
       liveVideo.playsInline = true;
 
@@ -762,10 +767,10 @@ window.VideoFeed = (() => {
   }
 
   function showFrame(t) {
-    const looped = t < shownT;
+    const rewound = t < shownT;
     shownT = t;
     paintFrame();
-    if (looped) deliveredIndex = -1;
+    if (rewound) deliveredIndex = -1;
     deliverScene();
   }
 
@@ -795,7 +800,7 @@ window.VideoFeed = (() => {
     const { detections, imageWidth, imageHeight } = timeline.keyframe(index);
     const timestamp = new Date().toISOString();
     const assessment = window.Dashboard.handleDetections({
-      /* A clip loops over the same results: each sighting is a new event. */
+      /* A replayed clip reads the same results: each sighting is a new event. */
       detections: detections.map((detection) => ({
         ...detection,
         id: `EVT-${Math.floor(1000 + Math.random() * 9000)}`,

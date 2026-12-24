@@ -198,7 +198,7 @@ vídeo visível  →  requestVideoFrameCallback (tempo exato)  →  desenha as c
 **Caixa na tela × caixa do modelo para aquele mesmo quadro** (WASM com 4 threads,
 ~3 análises por segundo; IoU médio e atraso efetivo):
 
-| Câmera | Antes | 1ª volta do clipe | Voltas seguintes |
+| Câmera | Antes | 1ª exibição | Ao rever o clipe |
 |---|---|---|---|
 | CAM 01 | 34% · 592 ms | 84% · ~0 ms | 88% · ~0 ms |
 | CAM 02 | 59% · 550 ms | 88% · ~0 ms | 90% · ~0 ms |
@@ -215,6 +215,8 @@ interface. Detalhes do pipeline:
   nunca atraso. Primeiro cobre o clipe com quadros espaçados, no ritmo que o
   aparelho aguenta, e depois preenche os intervalos até `INFERENCE_FPS`. Cada
   quadro é analisado uma única vez; com o clipe completo, o modelo descansa.
+- **Uma exibição por vez**: o clipe toca uma vez e para no último quadro, com as
+  caixas dele. O play recomeça do início.
 - **Linha do tempo** (`public/js/detectionTimeline.js`): resultados são guardados
   pelo tempo do quadro de origem e pareados por classe + IoU. Entre dois
   resultados a caixa é interpolada, e a suavização usa quadros dos dois lados,

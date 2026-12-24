@@ -112,7 +112,7 @@ window.ClipScout = (() => {
            that will already have been shown by then. */
         const { t: position, playing } = playhead();
         const lead = playing ? (2 * cycleMs) / 1000 : 0;
-        const claim = timeline.claimNext((position + lead) % video.duration, stride);
+        const claim = timeline.claimNext(position + lead, stride);
         if (!claim) break;
 
         try {

@@ -70,16 +70,25 @@ test('two objects of one class keep their own boxes', () => {
 test('analysis covers the clip coarsely first, then every slot once', () => {
   const timeline = clip();
   const claimed = [];
-  for (let claim = timeline.claimNext(3, 4); claim; claim = timeline.claimNext(3, 4)) {
+  for (let claim = timeline.claimNext(0, 4); claim; claim = timeline.claimNext(0, 4)) {
     claimed.push(claim.slot);
     assert.ok(claimed.length <= 200, 'never ends');
   }
   assert.equal(timeline.complete, true);
   assert.equal(new Set(claimed).size, claimed.length);
-  assert.equal(claimed[0], 36);
+  assert.equal(claimed[0], 0);
   const firstPass = claimed.slice(0, 31).sort((a, b) => a - b);
   const widest = Math.max(...firstPass.slice(1).map((slot, i) => slot - firstPass[i]));
   assert.ok(widest <= 5, `gap of ${widest} slots after the first pass`);
+});
+
+test('what is still to be shown is analyzed before what has passed', () => {
+  const timeline = clip();
+  const claimed = [];
+  for (let i = 0; i < 90; i += 1) claimed.push(timeline.claimNext(3, 4).slot);
+  assert.equal(claimed[0], 36);
+  assert.ok(claimed.slice(0, 84).every((slot) => slot >= 36));
+  assert.ok(claimed.slice(84).every((slot) => slot < 36));
 });
 
 test('a failed frame can be analyzed again', () => {
