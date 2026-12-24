@@ -8,6 +8,7 @@ window.Dashboard = (() => {
   let startTime = Date.now();
   let uptimeInterval = null;
   let clockInterval = null;
+  let detectionHistory = null;
   let uploadedFile = null;
   let isEventReviewed = false;
   let reviewInProgress = false;
@@ -52,45 +53,11 @@ window.Dashboard = (() => {
     if (eventsEl) eventsEl.textContent = '0';
   }
 
-  function formatRelativeTime(date) {
-    const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-    if (seconds < 60) return `${seconds}s ago`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m ago`;
-    const hours = Math.floor(minutes / 60);
-    return `${hours}h ago`;
-  }
-
-  function prependDetectionHistory(detection) {
-    const list = document.getElementById('detectionHistoryList');
-    if (!list) return;
-
-    const isThreat = window.ThreatModel.isAtLeast(detection.riskLevel, 'MEDIUM');
-    const label = `${detection.objectClass} Detected`;
-    const dotClass = isThreat ? 'detection-history-dot--threat' : 'detection-history-dot--clear';
-
-    const row = document.createElement('div');
-    row.className = 'detection-history-row';
-    row.style.setProperty('--row-opacity', '1');
-    row.innerHTML = `
-      <span class="detection-history-left">
-        <span class="detection-history-dot ${dotClass}" aria-hidden="true"></span>
-        <span class="detection-history-label">${label}</span>
-      </span>
-      <span class="detection-history-time">${formatRelativeTime(new Date(detection.timestamp))}</span>
-    `;
-
-    list.prepend(row);
-
-    const opacities = [1, 0.75, 0.55, 0.35];
-    const rows = [...list.querySelectorAll('.detection-history-row')];
-    rows.forEach((entry, index) => {
-      if (index >= 4) {
-        entry.remove();
-        return;
-      }
-      entry.style.setProperty('--row-opacity', String(opacities[index]));
-      entry.classList.toggle('detection-history-row--last', index === Math.min(rows.length, 4) - 1);
+  function recordDetectionHistory(detection) {
+    detectionHistory?.add({
+      objectClass: detection.objectClass,
+      cameraId: detection.cameraId,
+      threat: window.ThreatModel.isAtLeast(detection.riskLevel, 'MEDIUM'),
     });
   }
 
@@ -315,7 +282,7 @@ window.Dashboard = (() => {
     updateEventPanel(topDetection);
     updateAiSummary(topDetection);
     updateTargetScoreStats(topDetection.threatScore);
-    prependDetectionHistory(topDetection);
+    recordDetectionHistory(topDetection);
 
     window.ThreatCharts.addConfidencePoint(topDetection.confidence);
 
@@ -984,6 +951,7 @@ window.Dashboard = (() => {
   }
 
   function startClock() {
+    detectionHistory = window.DetectionHistory.createPanel(document.getElementById('detectionHistoryList'));
     clockInterval = setInterval(() => {
       const now = new Date();
       document.getElementById('videoDatetime').textContent = now.toLocaleString('en-US', {
@@ -995,6 +963,7 @@ window.Dashboard = (() => {
         second: '2-digit',
       });
       document.getElementById('liveTime').textContent = formatTime(now);
+      detectionHistory.refresh();
     }, 1000);
   }
 

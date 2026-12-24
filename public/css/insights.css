@@ -266,3 +266,6 @@
   .score-bar span,
   .zone-cell { transition: none; }
 }
+
+/* Detection history: the age must be readable on every row. */
+.detection-history-time { color: #8B94A3; }

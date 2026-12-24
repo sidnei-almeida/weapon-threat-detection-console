@@ -12,6 +12,9 @@ window.YoloClient = (() => {
   const ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.min.js';
   const WASM_PATHS = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
 
+  const WORKER_START_ATTEMPTS = 2;
+  const WORKER_RETRY_DELAY_MS = 500;
+
   let active = false;
   let worker = null;
   let workerReady = false;
@@ -197,6 +200,26 @@ window.YoloClient = (() => {
     };
   }
 
+  /*
+   * A failed start is often a passing one (a dropped download, a busy device),
+   * and the main thread is a poor place to end up: the video stutters there
+   * until the page is reloaded. A new worker starts clean, so try once more.
+   */
+  async function startWorkerWithRetry() {
+    for (let attempt = 1; attempt <= WORKER_START_ATTEMPTS; attempt += 1) {
+      try {
+        return await startWorker();
+      } catch (error) {
+        teardownWorker('worker init failed');
+        console.warn(`Inference worker failed to start (attempt ${attempt} of ${WORKER_START_ATTEMPTS}):`, error.message);
+        if (attempt < WORKER_START_ATTEMPTS) {
+          await new Promise((resolve) => { setTimeout(resolve, WORKER_RETRY_DELAY_MS); });
+        }
+      }
+    }
+    return null;
+  }
+
   /* ---------------- public API ---------------- */
 
   async function warmUp() {
@@ -204,13 +227,10 @@ window.YoloClient = (() => {
 
     readyPromise = (async () => {
       if (supportsWorkerInference()) {
-        try {
-          const result = await startWorker();
+        const result = await startWorkerWithRetry();
+        if (result) {
           enable();
           return result;
-        } catch (error) {
-          console.warn('Inference worker unavailable, using main thread:', error.message);
-          teardownWorker('worker init failed');
         }
       }
 
