@@ -322,7 +322,7 @@
   .video-empty-state,
   [data-component="empty-state"],
   .video-placeholder {
-    display: flex !important;
+    display: flex; /* the player hides it inline while a clip plays */
     flex-direction: column !important;
     align-items: center !important;
     justify-content: center !important;
