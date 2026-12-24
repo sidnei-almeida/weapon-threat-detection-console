@@ -220,6 +220,9 @@ window.Dashboard = (() => {
     });
 
     socket.on('detections', (data) => {
+      /* The feed analyzes ahead of playback and reports each scene itself. */
+      if (window.VideoFeed.isSynced()) return;
+
       if (!data.detections || data.detections.length === 0) {
         window.VideoFeed.clearDetections();
         return;
@@ -281,7 +284,7 @@ window.Dashboard = (() => {
         lastSceneScore = assessment.score;
         animateTargetScoreTo(assessment.score);
       }
-      return;
+      return assessment;
     }
     lastSceneScore = assessment.score;
 
@@ -303,15 +306,19 @@ window.Dashboard = (() => {
     updateAiSummary(topDetection);
     updateTargetScoreStats(topDetection.threatScore);
     prependDetectionHistory(topDetection);
-    window.VideoFeed.drawBoundingBoxes(
-      detections,
-      data.imageWidth || 1280,
-      data.imageHeight || 720,
-    );
+    /* The live feed paints its own boxes, in step with the video frames. */
+    if (!data.synced) {
+      window.VideoFeed.drawBoundingBoxes(
+        detections,
+        data.imageWidth || 1280,
+        data.imageHeight || 720,
+      );
+    }
 
     window.ThreatCharts.addConfidencePoint(topDetection.confidence);
 
     registerThreatEvents(detections, { frameSnapshot: captureFrameSnapshot() });
+    return assessment;
   }
 
   function getRiskPercentTier(percent) {

@@ -3,49 +3,41 @@ window.VideoFeed = (() => {
   let isRecording = false;
   let mediaRecorder = null;
   let recordedChunks = [];
-  let captureRafId = null;
-  let captureWorker = null;
-  let workerReady = false;
-  let workerCapturePending = false;
-  let useCaptureWorker = false;
-  let lastCaptureTime = 0;
-  let safeCaptureIntervalMs = 0;
-  let inferenceSmoothMs = 0;
+  /* Analyzed frames per second of video: a ceiling, the clip scout spreads them
+     out on its own when the model is slower than that. */
   const DEFAULT_INFERENCE_FPS = 12;
   const MIN_INFERENCE_FPS = 1;
   const MAX_INFERENCE_FPS = 60;
-  const MIN_FRAME_INTERVAL_MS = 16; /* ~60 FPS ceiling */
 
-  function resolveFrameIntervalMs() {
-    const raw = window.__THREATVISION_INFERENCE_FPS__;
-    const fps = Number.parseFloat(raw);
-    const target = Number.isFinite(fps)
+  function resolveInferenceFps() {
+    const fps = Number.parseFloat(window.__THREATVISION_INFERENCE_FPS__);
+    return Number.isFinite(fps)
       ? Math.min(MAX_INFERENCE_FPS, Math.max(MIN_INFERENCE_FPS, fps))
       : DEFAULT_INFERENCE_FPS;
-    return Math.max(MIN_FRAME_INTERVAL_MS, Math.round(1000 / target));
   }
 
-  let frameIntervalMs = resolveFrameIntervalMs();
-  const MAX_CAPTURE_WIDTH = 640;
+  /* Playback waits for this many analyzed frames, so the first boxes are in
+     place from the first second, but never longer than the limit. */
+  const LEAD_KEYFRAMES = 3;
+  const LEAD_TIMEOUT_MS = 2500;
   const JPEG_QUALITY = 0.72;
 
-  let analyzeInFlight = false;
-  let analyzePending = false;
-  let captureCanvas = null;
-  let captureCtx = null;
-  let framesAnalyzed = 0;
+  /* Boxes for clips come from a timeline that is filled ahead of playback and
+     read by the time of the frame on screen. Timelines are kept per clip, so a
+     clip is analyzed only once. */
+  const timelines = new Map();
+  let timeline = null;
+  let scout = null;
+  let feedSession = 0;
+  let frameCallbackId = null;
+  let frameRafId = null;
+  let shownT = 0;
+  let deliveredIndex = -1;
+  let sceneRisk = null;
 
-  /* The overlay renders on its own rAF loop, decoupled from inference, so
-     boxes interpolate at display rate instead of jumping once per result. */
-  let overlayRafId = null;
-  let lastOverlayTs = 0;
-  let overlayDirty = false;
   let overlaySizeDirty = true;
   let highRiskHudVisible = false;
   let inferenceBadge = null;
-  let videoFrameCallbackId = null;
-  let useVideoFrameCallback = false;
-  let inferenceFps = 0;
 
   let cameras = [];
   let camerasReadyPromise = null;
@@ -116,18 +108,10 @@ window.VideoFeed = (() => {
     updatePlayPauseIcon();
   }
 
-  async function stepFrame() {
-    if ((stream || isVideoFeedActive) && liveVideo.videoWidth) {
-      if (isVideoFeedActive && !stream) {
-        liveVideo.currentTime = Math.min(
-          liveVideo.currentTime + 0.5,
-          liveVideo.duration || liveVideo.currentTime + 0.5,
-        );
-        await new Promise((resolve) => {
-          liveVideo.addEventListener('seeked', resolve, { once: true });
-        });
-      }
-      await captureAndAnalyzeFrame();
+  function stepFrame() {
+    if (isVideoFeedActive && liveVideo.videoWidth) {
+      /* The frame callback repaints and reports the scene once it is shown. */
+      liveVideo.currentTime = (liveVideo.currentTime + 0.5) % (liveVideo.duration || Infinity);
       return;
     }
 
@@ -401,9 +385,6 @@ window.VideoFeed = (() => {
   }
 
   function init() {
-    frameIntervalMs = resolveFrameIntervalMs();
-    safeCaptureIntervalMs = frameIntervalMs;
-
     startCameraBtn = document.getElementById('startCameraBtn');
     liveVideo = document.getElementById('liveVideo');
     staticFrame = document.getElementById('staticFrame');
@@ -534,9 +515,7 @@ window.VideoFeed = (() => {
      normalized coordinates, so one more painted frame is all it takes. */
   function redrawBoundingBoxes() {
     invalidateOverlaySize();
-    if (window.DetectionTracks.isEmpty()) return;
-    overlayDirty = true;
-    startOverlayLoop();
+    paintFrame();
   }
 
   function initBoundingBoxObservers() {
@@ -586,8 +565,13 @@ window.VideoFeed = (() => {
   }
 
   async function startVideoFeed(camera, { silent = false } = {}) {
+    feedSession += 1;
+    const session = feedSession;
+
     try {
+      clearDetections();
       liveVideo.srcObject = null;
+      liveVideo.autoplay = false;
       liveVideo.src = camera.videoUrl;
       liveVideo.loop = true;
       liveVideo.muted = true;
@@ -599,26 +583,25 @@ window.VideoFeed = (() => {
       setCctvMode(true);
 
       applyZoom('1.0');
-
-      await liveVideo.play();
+      invalidateOverlaySize();
 
       isVideoFeedActive = true;
+      isPaused = false;
+      updatePlayPauseIcon();
       setCameraButtonState(true);
-      resetPlayPauseState();
       updateCameraCounts();
 
-      startCaptureLoop();
-      inferenceSmoothMs = 0;
-      inferenceFps = 0;
-      framesAnalyzed = 0;
-      await captureAndAnalyzeFrame();
+      await startAnalysis(camera, session);
+      if (session !== feedSession) return false;
+
+      startFrameLoop();
+      if (!isPaused) await liveVideo.play();
       return true;
     } catch (error) {
-      isVideoFeedActive = false;
-      liveVideo.style.display = 'none';
-      videoPlaceholder.style.display = 'flex';
-      setCctvMode(false);
-      setCameraButtonState(false);
+      /* Another camera was opened (or the feed stopped) in the meantime. */
+      if (session !== feedSession) return false;
+
+      stopCamera();
 
       /* An autostart that the browser blocks is not an error worth interrupting
          anyone over — the placeholder and Start Feed button are still there. */
@@ -651,8 +634,9 @@ window.VideoFeed = (() => {
       stream = null;
     }
 
-    stopCaptureLoop();
-    terminateCaptureWorker();
+    feedSession += 1;
+    stopFrameLoop();
+    stopAnalysis();
 
     if (isVideoFeedActive) {
       liveVideo.pause();
@@ -660,13 +644,6 @@ window.VideoFeed = (() => {
       liveVideo.load();
       isVideoFeedActive = false;
     }
-
-    analyzeInFlight = false;
-    analyzePending = false;
-    workerCapturePending = false;
-    inferenceSmoothMs = 0;
-    inferenceFps = 0;
-    framesAnalyzed = 0;
 
     liveVideo.style.display = 'none';
     staticFrame.style.display = 'none';
@@ -678,381 +655,176 @@ window.VideoFeed = (() => {
     updateCameraCounts();
   }
 
-  function getCaptureDimensions() {
-    const sourceWidth = liveVideo.videoWidth;
-    const sourceHeight = liveVideo.videoHeight;
-    const scale = Math.min(1, MAX_CAPTURE_WIDTH / sourceWidth);
-    return {
-      targetWidth: Math.round(sourceWidth * scale),
-      targetHeight: Math.round(sourceHeight * scale),
-    };
-  }
+  /*
+   * Starts (or resumes) the analysis of a clip and resolves once playback may
+   * begin with boxes already in place.
+   */
+  function startAnalysis(camera, session) {
+    stopAnalysis();
+    timeline = timelines.get(camera.videoUrl) || null;
+    deliveredIndex = -1;
+    sceneRisk = null;
+    updateInferenceBadge({ buffering: true });
 
-  function getCameraContext() {
-    return {
-      cameraId: selectedCamera?.id || 'CAM-01',
-      zone: selectedCamera?.zone || 'Unknown Zone',
-    };
-  }
+    if (timeline?.complete) {
+      updateInferenceBadge({ done: true });
+      return Promise.resolve();
+    }
 
-  function supportsCaptureWorker() {
-    return typeof Worker !== 'undefined' && typeof createImageBitmap === 'function';
-  }
-
-  function initCaptureWorker() {
-    if (!supportsCaptureWorker() || captureWorker) return;
-
-    try {
-      captureWorker = new Worker('/capture.worker.js');
-      captureWorker.onmessage = handleCaptureWorkerMessage;
-      captureWorker.onerror = (error) => {
-        console.warn('Capture worker error — using main-thread fallback:', error.message);
-        useCaptureWorker = false;
-        workerCapturePending = false;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(resolve, LEAD_TIMEOUT_MS);
+      const ready = () => {
+        window.clearTimeout(timer);
+        resolve();
       };
-      captureWorker.postMessage({ type: 'init' });
-    } catch (error) {
-      console.warn('Capture worker unavailable — using main-thread fallback:', error.message);
-      useCaptureWorker = false;
-      captureWorker = null;
-    }
-  }
+      if (timeline?.size >= LEAD_KEYFRAMES) ready();
 
-  function terminateCaptureWorker() {
-    if (captureWorker) {
-      captureWorker.terminate();
-      captureWorker = null;
-    }
-    workerReady = false;
-    useCaptureWorker = false;
-    workerCapturePending = false;
-  }
-
-  function startCaptureLoop() {
-    stopCaptureLoop();
-    initCaptureWorker();
-    invalidateOverlaySize();
-    safeCaptureIntervalMs = frameIntervalMs;
-    lastCaptureTime = 0;
-
-    /* requestVideoFrameCallback fires once per *decoded* video frame, so we
-       never re-analyze the same frame twice and never wake up for nothing. */
-    useVideoFrameCallback = typeof liveVideo?.requestVideoFrameCallback === 'function';
-
-    if (useVideoFrameCallback) {
-      videoFrameCallbackId = liveVideo.requestVideoFrameCallback(videoFrameLoop);
-      return;
-    }
-
-    captureRafId = requestAnimationFrame(captureLoop);
-  }
-
-  function stopCaptureLoop() {
-    if (captureRafId) {
-      cancelAnimationFrame(captureRafId);
-      captureRafId = null;
-    }
-
-    if (videoFrameCallbackId && liveVideo?.cancelVideoFrameCallback) {
-      liveVideo.cancelVideoFrameCallback(videoFrameCallbackId);
-    }
-    videoFrameCallbackId = null;
-    useVideoFrameCallback = false;
-  }
-
-  function shouldCaptureNow(timestamp) {
-    if (!isVideoFeedActive || isPaused) return false;
-    if (timestamp - lastCaptureTime < safeCaptureIntervalMs) return false;
-    if (workerCapturePending || analyzeInFlight) return false;
-    return Boolean(liveVideo && liveVideo.readyState >= 2 && liveVideo.videoWidth);
-  }
-
-  function videoFrameLoop(timestamp) {
-    videoFrameCallbackId = liveVideo.requestVideoFrameCallback(videoFrameLoop);
-
-    if (!shouldCaptureNow(timestamp)) return;
-
-    lastCaptureTime = timestamp;
-    scheduleFrameCapture();
-  }
-
-  function captureLoop(timestamp) {
-    captureRafId = requestAnimationFrame(captureLoop);
-
-    if (!shouldCaptureNow(timestamp)) return;
-
-    lastCaptureTime = timestamp;
-    scheduleFrameCapture();
-  }
-
-  async function createVideoBitmap(targetWidth, targetHeight) {
-    try {
-      return await createImageBitmap(liveVideo, {
-        resizeWidth: targetWidth,
-        resizeHeight: targetHeight,
-        resizeQuality: 'low',
+      scout = window.ClipScout.start({
+        url: camera.videoUrl,
+        fps: resolveInferenceFps(),
+        timeline,
+        analyze: (bitmap, width, height) => analyzeBitmap(bitmap, width, height, camera),
+        playhead: () => ({ t: liveVideo.currentTime, playing: !liveVideo.paused }),
+        onProgress: ({ timeline: current, cycleMs, done }) => {
+          if (session !== feedSession) return;
+          timeline = current;
+          timelines.set(camera.videoUrl, current);
+          updateInferenceBadge({ cycleMs, done });
+          if (current.size >= LEAD_KEYFRAMES) ready();
+          /* A paused frame gets its boxes as soon as they are known. */
+          if (liveVideo.paused) paintFrame();
+        },
       });
-    } catch {
-      return createImageBitmap(liveVideo);
-    }
+      scout.finished.then(ready);
+    });
   }
 
-  async function scheduleFrameCapture() {
-    const { targetWidth, targetHeight } = getCaptureDimensions();
+  function stopAnalysis() {
+    scout?.stop();
+    scout = null;
+    timeline = null;
+  }
 
+  /* Browser inference when the model is loaded here, otherwise the server. */
+  async function analyzeBitmap(bitmap, width, height, camera) {
     if (window.YoloClient?.isActive()) {
-      try {
-        workerCapturePending = true;
-        const bitmap = await createVideoBitmap(targetWidth, targetHeight);
-        workerCapturePending = false;
-        await runInferenceFromBitmap(bitmap, bitmap.width, bitmap.height);
-      } catch (error) {
-        workerCapturePending = false;
-        console.error('Frame capture failed:', error.message);
-      }
-      return;
+      return window.YoloClient.analyzeImageBitmap(bitmap, width, height, camera.id, camera.zone);
     }
 
-    if (useCaptureWorker && captureWorker && workerReady) {
-      try {
-        workerCapturePending = true;
-        const bitmap = await createVideoBitmap(targetWidth, targetHeight);
-        captureWorker.postMessage(
-          {
-            type: 'capture',
-            bitmap,
-            width: bitmap.width,
-            height: bitmap.height,
-            output: 'blob',
-            quality: JPEG_QUALITY,
-            format: 'image/jpeg',
-          },
-          [bitmap],
-        );
-      } catch (error) {
-        workerCapturePending = false;
-        console.error('Frame capture failed:', error.message);
-      }
-      return;
-    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d', { alpha: false }).drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    const blob = await new Promise((resolve) => {
+      canvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY);
+    });
 
-    await captureAndAnalyzeFrameMainThread();
+    const formData = new FormData();
+    formData.append('image', blob, 'frame.jpg');
+    formData.append('cameraId', camera.id);
+    formData.append('zone', camera.zone);
+
+    const response = await fetch('/api/analyze', { method: 'POST', body: formData });
+    if (!response.ok) throw new Error(`server answered ${response.status}`);
+    return response.json();
   }
 
-  function handleCaptureWorkerMessage(event) {
-    const { type } = event.data;
+  /*
+   * requestVideoFrameCallback reports the exact time of the frame being shown,
+   * and runs right before it is painted, so video and boxes change together.
+   */
+  function startFrameLoop() {
+    stopFrameLoop();
 
-    if (type === 'ready') {
-      workerReady = true;
-      useCaptureWorker = true;
+    if (typeof liveVideo.requestVideoFrameCallback === 'function') {
+      const onFrame = (_, metadata) => {
+        frameCallbackId = liveVideo.requestVideoFrameCallback(onFrame);
+        showFrame(metadata.mediaTime);
+      };
+      frameCallbackId = liveVideo.requestVideoFrameCallback(onFrame);
       return;
     }
 
-    if (type === 'unsupported' || type === 'error') {
-      console.warn('Capture worker fallback:', event.data.message || type);
-      useCaptureWorker = false;
-      workerCapturePending = false;
+    const onAnimationFrame = () => {
+      frameRafId = requestAnimationFrame(onAnimationFrame);
+      if (liveVideo.currentTime !== shownT) showFrame(liveVideo.currentTime);
+    };
+    frameRafId = requestAnimationFrame(onAnimationFrame);
+  }
+
+  function stopFrameLoop() {
+    if (frameCallbackId !== null) liveVideo.cancelVideoFrameCallback(frameCallbackId);
+    if (frameRafId !== null) cancelAnimationFrame(frameRafId);
+    frameCallbackId = null;
+    frameRafId = null;
+    shownT = 0;
+  }
+
+  function showFrame(t) {
+    const looped = t < shownT;
+    shownT = t;
+    paintFrame();
+    if (looped) deliveredIndex = -1;
+    deliverScene();
+  }
+
+  function paintFrame() {
+    if (!timeline) return;
+    const tracks = timeline.sample(shownT);
+
+    if (tracks.length === 0) {
+      clearOverlayCanvas();
+      hideHighRiskHud();
       return;
     }
 
-    workerCapturePending = false;
-
-    if (type === 'frame-blob') {
-      runInferenceFromBlob(event.data.buffer, event.data.width, event.data.height);
-      return;
-    }
+    paintTracks(tracks, sceneRisk);
   }
 
-  function finishAnalyzeCycle(startedAt) {
-    const elapsed = performance.now() - startedAt;
-    inferenceSmoothMs = inferenceSmoothMs * 0.8 + elapsed * 0.2;
-    /* Backpressure: never queue frames faster than the pipeline drains them,
-       otherwise latency grows without bound and the overlay lags the video. */
-    safeCaptureIntervalMs = Math.max(frameIntervalMs, Math.round(inferenceSmoothMs));
-    window.DetectionTracks.setResultInterval(safeCaptureIntervalMs);
-    inferenceFps = inferenceSmoothMs > 0
-      ? Math.min(99, Math.round(1000 / Math.max(inferenceSmoothMs, safeCaptureIntervalMs)))
-      : 0;
-    updateInferenceBadge();
-    analyzeInFlight = false;
+  /*
+   * Risk score, event panel and incident queue follow the frame on screen, not
+   * the analysis running ahead of it.
+   */
+  function deliverScene() {
+    if (!timeline || !window.Dashboard) return;
+    const index = timeline.keyframeIndexAt(shownT);
+    if (index < 0 || index === deliveredIndex) return;
+    deliveredIndex = index;
 
-    if (analyzePending) {
-      analyzePending = false;
-      lastCaptureTime = 0;
-    }
+    const { detections, imageWidth, imageHeight } = timeline.keyframe(index);
+    const timestamp = new Date().toISOString();
+    const assessment = window.Dashboard.handleDetections({
+      /* A clip loops over the same results: each sighting is a new event. */
+      detections: detections.map((detection) => ({
+        ...detection,
+        id: `EVT-${Math.floor(1000 + Math.random() * 9000)}`,
+        timestamp,
+      })),
+      imageWidth,
+      imageHeight,
+      synced: true,
+    });
+    sceneRisk = assessment?.level ?? null;
   }
 
-  function deliverDetections(data, targetWidth, targetHeight) {
-    if (window.Dashboard) {
-      window.Dashboard.handleDetections({
-        ...data,
-        imageWidth: targetWidth,
-        imageHeight: targetHeight,
-      });
-    }
-  }
-
-  async function runInferenceFromBlob(buffer, targetWidth, targetHeight) {
-    if (analyzeInFlight) {
-      analyzePending = true;
-      return;
-    }
-
-    analyzeInFlight = true;
-    const startedAt = performance.now();
-    const { cameraId, zone } = getCameraContext();
-
-    try {
-      const blob = new Blob([buffer], { type: 'image/jpeg' });
-      const formData = new FormData();
-      formData.append('image', blob, 'frame.jpg');
-      formData.append('cameraId', cameraId);
-      formData.append('zone', zone);
-
-      const response = await fetch('/api/analyze', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error('Frame analysis failed:', response.status, errorText);
-        return;
-      }
-
-      const data = await response.json();
-      framesAnalyzed += 1;
-      deliverDetections(data, targetWidth, targetHeight);
-    } catch (error) {
-      console.error('Frame analysis failed:', error.message);
-    } finally {
-      finishAnalyzeCycle(startedAt);
-    }
-  }
-
-  async function runInferenceFromBitmap(imageBitmap, targetWidth, targetHeight) {
-    if (analyzeInFlight) {
-      analyzePending = true;
-      imageBitmap.close();
-      return;
-    }
-
-    if (!window.YoloClient?.isActive()) {
-      imageBitmap.close();
-      return;
-    }
-
-    analyzeInFlight = true;
-    const startedAt = performance.now();
-    const { cameraId, zone } = getCameraContext();
-
-    try {
-      const data = await window.YoloClient.analyzeImageBitmap(
-        imageBitmap,
-        targetWidth,
-        targetHeight,
-        cameraId,
-        zone,
-      );
-      framesAnalyzed += 1;
-      deliverDetections(data, targetWidth, targetHeight);
-    } catch (error) {
-      console.error('Frame analysis failed:', error.message);
-    } finally {
-      finishAnalyzeCycle(startedAt);
-    }
-  }
-
-  function ensureCaptureCanvas(width, height) {
-    if (!captureCanvas) {
-      captureCanvas = document.createElement('canvas');
-      captureCtx = captureCanvas.getContext('2d', { alpha: false });
-    }
-
-    if (captureCanvas.width !== width || captureCanvas.height !== height) {
-      captureCanvas.width = width;
-      captureCanvas.height = height;
-    }
-  }
-
-  function updateInferenceBadge() {
+  function updateInferenceBadge({ cycleMs = 0, buffering = false, done = false } = {}) {
     if (!inferenceBadge) inferenceBadge = document.querySelector('.ai-inference-badge');
-    if (!inferenceBadge || !isVideoFeedActive) return;
+    if (!inferenceBadge) return;
 
-    const backend = window.YoloClient?.isActive() ? window.YoloClient.getBackend() : '';
-    const label = `● AI Inference ~${inferenceFps} fps${backend ? ` · ${backend}` : ''}`;
+    const backend = window.YoloClient?.isActive() ? ` · ${window.YoloClient.getBackend()}` : '';
+    let state = `~${Math.min(99, Math.max(1, Math.round(1000 / (cycleMs || 1000))))} fps`;
+    if (buffering) state = '· buffering';
+    if (done) state = '· in sync';
+    const label = `● AI Inference ${state}${backend}`;
     if (inferenceBadge.textContent !== label) inferenceBadge.textContent = label;
-  }
-
-  async function captureAndAnalyzeFrameMainThread() {
-    if (!liveVideo.videoWidth || isPaused) return;
-
-    if (analyzeInFlight) {
-      analyzePending = true;
-      return;
-    }
-
-    analyzeInFlight = true;
-    const startedAt = performance.now();
-    const { targetWidth, targetHeight } = getCaptureDimensions();
-    const { cameraId, zone } = getCameraContext();
-
-    ensureCaptureCanvas(targetWidth, targetHeight);
-    captureCtx.drawImage(liveVideo, 0, 0, targetWidth, targetHeight);
-
-    try {
-      if (window.YoloClient?.isActive()) {
-        const data = await window.YoloClient.analyzeCanvas(
-          captureCanvas,
-          targetWidth,
-          targetHeight,
-          cameraId,
-          zone,
-        );
-        framesAnalyzed += 1;
-        deliverDetections(data, targetWidth, targetHeight);
-        return;
-      }
-
-      const blob = await new Promise((resolve) => {
-        captureCanvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY);
-      });
-
-      if (!blob) return;
-
-      const formData = new FormData();
-      formData.append('image', blob, 'frame.jpg');
-      formData.append('cameraId', cameraId);
-      formData.append('zone', zone);
-
-      const response = await fetch('/api/analyze', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error('Frame analysis failed:', response.status, errorText);
-        return;
-      }
-
-      const data = await response.json();
-      framesAnalyzed += 1;
-      deliverDetections(data, targetWidth, targetHeight);
-    } catch (error) {
-      console.error('Frame analysis failed:', error.message);
-    } finally {
-      finishAnalyzeCycle(startedAt);
-    }
-  }
-
-  async function captureAndAnalyzeFrame() {
-    await scheduleFrameCapture();
   }
 
   async function handleFileUpload(event) {
     const file = event.target.files?.[0];
     if (!file) return;
+    /* Lets the same file be picked again. */
+    event.target.value = '';
 
     const reader = new FileReader();
     reader.onload = async () => {
@@ -1104,53 +876,13 @@ window.VideoFeed = (() => {
     reader.readAsDataURL(file);
   }
 
-  /*
-   * Feeds a fresh inference result into the tracker. The actual painting is
-   * done by renderOverlayLoop() at display rate, which is what makes the boxes
-   * glide instead of teleporting between inference results.
-   */
+  /* An uploaded still is a clip with a single frame. */
   function drawBoundingBoxes(detections, imageWidth, imageHeight) {
-    window.DetectionTracks.update(detections, imageWidth, imageHeight);
-    overlayDirty = true;
-    startOverlayLoop();
-  }
-
-  function startOverlayLoop() {
-    if (overlayRafId) return;
-    lastOverlayTs = 0;
-    overlayRafId = requestAnimationFrame(renderOverlayLoop);
-  }
-
-  function stopOverlayLoop() {
-    if (!overlayRafId) return;
-    cancelAnimationFrame(overlayRafId);
-    overlayRafId = null;
-  }
-
-  function renderOverlayLoop(timestamp) {
-    const deltaMs = lastOverlayTs ? timestamp - lastOverlayTs : 16;
-    lastOverlayTs = timestamp;
-
-    /* Tracks only age while frames are actually flowing. A paused video or a
-       single uploaded still keeps its boxes instead of fading them out. */
-    const frozen = isPaused || !isVideoFeedActive;
-    const { tracks, animating } = window.DetectionTracks.step(deltaMs, { frozen });
-
-    if (tracks.length === 0) {
-      /* Nothing left to animate — stop burning frames until new results land. */
-      overlayRafId = null;
-      clearOverlayCanvas();
-      hideHighRiskHud();
-      return;
-    }
-
-    overlayRafId = requestAnimationFrame(renderOverlayLoop);
-
-    /* Skip the repaint while every track sits still: same pixels, no work. */
-    if (!animating && !overlayDirty) return;
-
-    paintTracks(tracks);
-    overlayDirty = false;
+    timeline = window.DetectionTimeline.create({ duration: 1, stepS: 1 });
+    timeline.add(0, { detections, imageWidth, imageHeight });
+    shownT = 0;
+    sceneRisk = null;
+    paintFrame();
   }
 
   function clearOverlayCanvas() {
@@ -1208,7 +940,7 @@ window.VideoFeed = (() => {
     ctx.fillText(valueText, tagX + padX + classW + gap, textY);
   }
 
-  function paintTracks(tracks) {
+  function paintTracks(tracks, risk = null) {
     if (!detectionCanvas) return;
 
     const mediaEl = getActiveMediaElement();
@@ -1247,9 +979,9 @@ window.VideoFeed = (() => {
       drawDetectionLabel(ctx, box, color, track.objectClass, percent);
       ctx.globalAlpha = 1;
 
-      const riskLevel = track.detection.riskLevel;
+      const riskLevel = risk ?? track.detection.riskLevel;
       if ((riskLevel === 'HIGH' || riskLevel === 'CRITICAL') && track.alpha > 0.5) {
-        topHighRisk = { detection: track.detection, box, percent };
+        topHighRisk = riskLevel;
       }
     });
 
@@ -1263,7 +995,7 @@ window.VideoFeed = (() => {
       highRiskBadge.style.display = 'block';
     }
 
-    const badgeLabel = `${topHighRisk.detection.riskLevel} RISK`;
+    const badgeLabel = `${topHighRisk} RISK`;
     if (highRiskBadge.textContent !== badgeLabel) highRiskBadge.textContent = badgeLabel;
   }
 
@@ -1331,6 +1063,8 @@ window.VideoFeed = (() => {
   }
 
   function showStaticFrame(dataUrl) {
+    if (isVideoFeedActive) stopCamera();
+    clearDetections();
     invalidateOverlaySize();
     staticFrame.src = dataUrl;
     staticFrame.style.display = 'block';
@@ -1340,9 +1074,8 @@ window.VideoFeed = (() => {
   }
 
   function clearDetections() {
-    window.DetectionTracks.clear();
-    stopOverlayLoop();
-    overlayDirty = false;
+    timeline = null;
+    sceneRisk = null;
     clearOverlayCanvas();
     hideHighRiskHud();
   }
@@ -1356,7 +1089,7 @@ window.VideoFeed = (() => {
     autoStart,
     startCamera,
     stopCamera,
-    captureAndAnalyzeFrame,
+    isSynced: () => isVideoFeedActive,
     handleFileUpload,
     drawBoundingBoxes,
     takeScreenshot,

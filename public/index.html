@@ -391,7 +391,7 @@
           </div>
 
           <div class="cctv-feed-layer" id="cctvFeedLayer">
-            <video id="liveVideo" autoplay muted playsinline preload="metadata" style="display:none"></video>
+            <video id="liveVideo" muted playsinline preload="auto" style="display:none"></video>
             <img id="staticFrame" src="" alt="Frame analisado" style="display:none"/>
 
             <div id="cctv-overlay" aria-hidden="true" hidden>
@@ -654,8 +654,9 @@
   <script src="js/cctvOverlay.js"></script>
   <script src="js/yolo/threatModel.js"></script>
   <script src="js/yolo/postprocess.js"></script>
-  <script src="js/detectionTracks.js"></script>
   <script src="js/yoloClient.js"></script>
+  <script src="js/detectionTimeline.js"></script>
+  <script src="js/clipScout.js"></script>
   <script src="js/videoFeed.js"></script>
   <script src="js/tnModal.js"></script>
   <script src="js/tnToast.js"></script>

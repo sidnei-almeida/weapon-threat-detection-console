@@ -174,13 +174,16 @@ O gargalo de um console de visão computacional não é o modelo em si, e sim
 congela a interface inteira — animações, cliques e o próprio vídeo.
 
 Aqui a inferência do navegador roda dentro de um **worker dedicado**
-(`public/inference.worker.js`), e o overlay é desenhado por um loop próprio que
-**interpola** as caixas entre um resultado e o outro.
+(`public/inference.worker.js`), e a análise anda **à frente** da reprodução: um
+segundo `<video>`, escondido, salta para quadros que ainda não foram exibidos.
+Quando um quadro chega à tela, as caixas dele já estão prontas.
 
 ```
-requestVideoFrameCallback  →  createImageBitmap  →  [worker: preprocess + ONNX + NMS]
-                                                             ↓
-        loop de render (60 fps)  ←  DetectionTracks (suavização)  ←  detecções
+ClipScout (vídeo escondido, adiantado)  →  [worker: preprocess + ONNX + NMS]
+                                                        ↓
+                          DetectionTimeline (caixas por tempo do quadro)
+                                                        ↓
+vídeo visível  →  requestVideoFrameCallback (tempo exato)  →  desenha as caixas
 ```
 
 **Medido em Chromium headless, WASM single-thread, com o modelo a ~1 fps:**
@@ -192,18 +195,34 @@ requestVideoFrameCallback  →  createImageBitmap  →  [worker: preprocess + ON
 | Long tasks (>50 ms) em 15 s | 19 | **0** |
 | Pior bloqueio | 842 ms | **0 ms** |
 
+**Caixa na tela × caixa do modelo para aquele mesmo quadro** (WASM com 4 threads,
+~3 análises por segundo; IoU médio e atraso efetivo):
+
+| Câmera | Antes | 1ª volta do clipe | Voltas seguintes |
+|---|---|---|---|
+| CAM 01 | 34% · 592 ms | 84% · ~0 ms | 88% · ~0 ms |
+| CAM 02 | 59% · 550 ms | 88% · ~0 ms | 90% · ~0 ms |
+| CAM 03 | 15% · 550 ms | 53% · ~0 ms | 64% · ~0 ms |
+| CAM 04 | 57% · 550 ms | 91% · ~0 ms | 95% · ~0 ms |
+| CAM 05 | 57% · 592 ms | 89% · ~0 ms | 95% · ~0 ms |
+
+Na CAM 03 o limite é o próprio modelo, que perde a arma entre quadros vizinhos.
+
 A velocidade do modelo não mudou — o que mudou é que ela deixou de travar a
 interface. Detalhes do pipeline:
 
-- **`requestVideoFrameCallback`** dispara uma vez por frame decodificado, então
-  o mesmo frame nunca é analisado duas vezes.
-- **Backpressure**: no máximo um frame em voo. Se o modelo fica lento, frames
-  são descartados em vez de enfileirados — o overlay nunca atrasa em relação ao
-  vídeo.
-- **Suavização por track** (`public/js/detectionTracks.js`): resultados novos
-  são pareados com tracks existentes por classe + IoU e a posição é filtrada de
-  forma independente do frame rate. Caixas deslizam e desaparecem com fade em
-  vez de piscar.
+- **Análise adiantada** (`public/js/clipScout.js`): modelo lento custa detalhe,
+  nunca atraso. Primeiro cobre o clipe com quadros espaçados, no ritmo que o
+  aparelho aguenta, e depois preenche os intervalos até `INFERENCE_FPS`. Cada
+  quadro é analisado uma única vez; com o clipe completo, o modelo descansa.
+- **Linha do tempo** (`public/js/detectionTimeline.js`): resultados são guardados
+  pelo tempo do quadro de origem e pareados por classe + IoU. Entre dois
+  resultados a caixa é interpolada, e a suavização usa quadros dos dois lados,
+  então não atrasa a caixa.
+- **Eventos em sincronia**: risco, painel e fila de incidentes acompanham o quadro
+  exibido, não a análise que corre à frente.
+- **Câmera ao vivo de verdade**: não há futuro para analisar. O mesmo desenho vale
+  exibindo a imagem com um pequeno atraso fixo.
 - **Buffers reaproveitados** no worker (canvas, `Float32Array`, tensor), sem
   alocar 1,2 M floats por frame.
 - **`onnxruntime-web` sob demanda**: ~1,5 MB que só entram na página no
@@ -235,6 +254,7 @@ npm run test:image -- ./images/gun_01_valid.jpg
 npm run test:video -- public/videos/demo-test-dataset.mp4
 npm run test:threat
 npm test                      # integração
+npm run test:unit             # linha do tempo das caixas
 ```
 
 Imagens de exemplo em `images/` · classes em `dataset/data.yaml`.
@@ -278,7 +298,8 @@ weapon-threat-detection-console/
 ├── public/
 │   ├── css/dashboard.css        # Design system
 │   ├── js/                      # videoFeed, dashboard, boot, cctvOverlay
-│   │   ├── detectionTracks.js   # Suavização/interpolação das bounding boxes
+│   │   ├── clipScout.js         # Analisa o clipe à frente da reprodução
+│   │   ├── detectionTimeline.js # Caixas por tempo do quadro
 │   │   ├── yoloClient.js        # Proxy para o worker (+ fallback main thread)
 │   │   └── yolo/postprocess.js  # NMS e formatação (compartilhado com o worker)
 │   ├── inference.worker.js      # ONNX fora da thread principal
