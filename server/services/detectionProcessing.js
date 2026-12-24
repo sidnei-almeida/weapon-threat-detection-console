@@ -57,7 +57,6 @@ function processDetections(roboflowResponse, cameraId, zone) {
       threatScore,
       escalationStatus: ThreatModel.isAtLeast(riskLevel, 'HIGH') ? 'Needs Review' : 'Monitoring',
       motionState: 'Walking',
-      visibility: 'Clear',
     };
   });
 }

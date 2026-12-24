@@ -391,7 +391,6 @@ window.Dashboard = (() => {
     const motion = detection.insight?.motion;
     setCtxValue('ctxMotion', motion ? motion.charAt(0).toUpperCase() + motion.slice(1) : null);
     setCtxValue('ctxZone', detection.zone);
-    setCtxValue('ctxVisibility', detection.visibility);
 
     const violenceLabel = {
       CRITICAL: 'Critical',

@@ -13,7 +13,6 @@
  * @property {number} confidence
  * @property {string} zone
  * @property {string} motionState
- * @property {string} visibility
  * @property {ViolenceLevel} violenceLevel
  * @property {string} [frameSnapshot]
  * @property {EventStatus} status
@@ -128,7 +127,6 @@ window.ThreatEventHelpers = (() => {
       confidence,
       zone: detection.zone || 'Video Zone 01',
       motionState: detection.motionState || 'Walking',
-      visibility: detection.visibility || 'Clear',
       violenceLevel: mapViolenceLevel(detection.riskLevel),
       frameSnapshot: options.frameSnapshot,
       status: 'pending',

@@ -137,7 +137,6 @@ window.IncidentQueue = (() => {
               <tr><td>Horário</td><td>${formatDateTime(event.detectedAt)}</td></tr>
               <tr><td>Motion state</td><td>${event.motionState}</td></tr>
               <tr><td>Violence level</td><td>${event.violenceLevel}</td></tr>
-              <tr><td>Visibilidade</td><td>${event.visibility}</td></tr>
             </table>
           </div>
           <div class="iq-frame-col">
